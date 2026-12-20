@@ -32,7 +32,7 @@
 | 68000 CPU (`src/core/cpu/m68k/`) | Complete, in-house | `tests/test_m68k_z80.cpp`; per-instruction timings are approximate |
 | CAVE video (`src/core/video/cave1_vdp/`) | 038 and 013 chips, including zoomed and 8 bpp sprites | Line scroll and flipped screens untested |
 | YMZ280B | Rewritten after MAME (phase 1) | `tests/test_audio_drc.cpp` |
-| CV1000 | **Shows no game** | 5 games, 900 frames: 4 show a single color, Espgaluda II shows 3 |
+| CV1000 | **Work on Mac** (phase 3, executed 2026-12-20): 10 games reach gameplay; board model is spelunkomp's, adapted in `src/core/machines/cv1k_machine.cpp` | Screenshots reviewed; save states; see section 9 for speed |
 | PGM | **Skeleton, unusable** | `pgm_crypt.cpp` is a XOR with invented keys; `igs027a_sim.cpp` answers invented values; `third_party/z80` is 106 lines |
 | PS4 | The `.pkg` builds. **A game has never been confirmed to run on the console** | CE-34878-0 appeared when loading ROMs; unknown whether it persists |
 
@@ -196,7 +196,7 @@ and composes the picture 155,648 cycles after the IRQ. The emulator now uses tho
 
 **Done when:** each game meets the phase 1 criteria.
 
-### Phase 3 — CV1000
+### Phase 3 — CV1000 *(done on Mac; speed on PS4 is the open problem, see 5.2)*
 
 The current machine (`cv1k_machine.cpp`, `ep1c12/`) **is replaced, not repaired**. Fundamental differences from the board:
 
@@ -217,9 +217,9 @@ to `MachineInterface` and use our `.zip` reader instead of `romset*.cpp`, which 
 Game order: Mushihimesama, Ibara, Deathsmiles (horizontal), Futari 1.5, Espgaluda II and the rest.
 
 **Done when:**
-- [ ] The first three games meet the phase 1 criteria.
-- [ ] The remaining CV1000 games with a complete ROM reach the title and gameplay, with reviewed screenshots.
-- [ ] Time per frame is measured on Mac in interpreter mode, with and without timing simulation.
+- [x] The first three games (Mushihimesama, Ibara, Deathsmiles) meet the phase 1 criteria, except that the sound is still to be confirmed by ear and the 10,000-frame sanitizer run covers only Mushihimesama and Akai Katana (0 errors).
+- [x] The remaining CV1000 games with a complete ROM reach the title and gameplay, with reviewed screenshots (10 games, plus the Black Label / Cave Matsuri clones that load and run).
+- [x] Time per frame is measured on Mac in interpreter mode, with and without timing simulation (section 9).
 
 ### Phase 4 — PGM
 
@@ -257,6 +257,22 @@ translated code and **not counting drawing**, which the GPU does there:
 
 If the PS4's CPU were about 4 times slower (**unmeasured estimate**), Mushihimesama in "Lighter" would be around 7 ms and
 Akai Katana 20 ms, plus drawing. Mushihimesama must be measured on the console before adapting the rest.
+
+**Measured on Mac (Apple M-series, one thread, interpreter only: no translated code), phase 3, 7,000 frames each, with
+the same inputs (attract mode, then a coin, start and play), ms per frame:**
+
+| Game | Full timing model | Light | Timing off | Full, no pixels drawn | Off, no pixels drawn |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Mushihimesama | 7.7 | 7.5 | 6.8 | 7.5 | 5.3 |
+| Futari 1.5 | 10.3 | 8.5 | 7.4 | 7.6 | 5.5 |
+| SaiDaiOuJou | 9.6 | 7.6 | 6.7 | 8.0 | 5.4 |
+| Akai Katana | 9.5 | 7.3 | 6.4 | 8.3 | 5.5 |
+
+Reading: the SH-3 interpreter alone costs about 5.3 ms a frame on a Mac core, the timing model adds 1–3 ms and drawing
+the pixels in software 0.5–3 ms. A Jaguar core is several times slower than this Mac's (unmeasured; the 4× estimate
+above is a guess), so **an interpreter-only CV1000 will most likely not reach 60 fps on a PS4**. The measured table only
+tells the cost on this Mac; the PS4 must be measured. This makes 5.3 item 3 (ahead-of-time translation of the game's
+SH-3 code, as spelunkomp does with `tools/translate.py`) the main lever, plus a SIMD blitter.
 
 **5.3 According to what is measured:**
 1. Blitter drawing on another core. The game does not read VRAM, so only the order of operations must be preserved.
@@ -330,3 +346,32 @@ license; and the decisions the owner needs to make.
 **Decisions the owner needs to make**
 1. `ps4-libjbc`: ask the author for permission or replace it before distributing a `.pkg`.
 2. The PS4 default speed policy (see 5.3).
+
+### Phase 3 — 2026-12-20
+
+**Done and verified on Mac**
+- Incorporated spelunkomp's CV1000 board (`third_party/spelunkomp/{machine,runtime}`, 21 files, unmodified, each with its
+  GPL-3.0-only header) and wrote the adapter `src/core/machines/cv1k_machine.cpp` (set discovery by size and name, inputs,
+  frame, picture, resampled audio, serialization). The old in-house SH-3 / EP1C12 / YMZ770C stack, its JIT and AOT tool and
+  their tests were removed; tests that needed a CV1000 now use a synthetic ROM set or a counter machine
+  (`tests/test_support.hpp`).
+- Games reaching gameplay (screenshots reviewed): Mushihimesama, Ibara, Deathsmiles, Espgaluda II, Futari 1.5, Pink Sweets,
+  Muchi Muchi Pork!, DoDonPachi DaiFukkatsu, Akai Katana, SaiDaiOuJou. The Ibara/Futari/DaiFukkatsu/Deathsmiles Black
+  Label and the Cave Matsuri sets load and run.
+- A save state is about 72–80 MB (main RAM + 64 MB of VRAM). Saving in one machine and restoring in another gives
+  identical pictures for 40 frames in all ten games. In Ibara and Espgaluda II the audio differs for 6 frames after a restore
+  (the sound decoders' filter history is not part of a state, as spelunkomp documents), then settles.
+- 10,000 frames under ASan/UBSan with inputs: Mushihimesama (B board) and Akai Katana (D board), 0 errors.
+- Some dumps carry 0x100 extra bytes after a flash chip's contents (SaiDaiOuJou); they are trimmed.
+- The PS4 `.pkg` builds with the new core. **Not run on the console.**
+
+**Unverified / open**
+- Sound by ear (the CV1000 chip is spelunkomp's decoder; no samples reviewed yet).
+- **PS4 speed**: see 5.2. Interpreter-only is probably too slow.
+- PS4 memory: a CV1000 needs about 230 MB (138 MB NAND, 64 MB VRAM, 16 MB RAM, ROMs) plus the ROM archive while loading.
+  Our `.zip` reader inflates bit by bit (slow on large NAND images) and `RomArchive::take_data` avoids one 138 MB copy.
+- The "Lighter" timing mode and spelunkomp's native-block mode are not wired in.
+- Save states are too large for 10 in-RAM slots on a PS4; a leaner slot policy is needed for CV1000.
+
+**Third-party files added:** the 21 spelunkomp files above (GPL-3.0-only), listed in `THIRD_PARTY_NOTICES.md` together with
+the HyperSquid3 (BSD-2-Clause) attribution for the SH7709S timing and the MAME references.

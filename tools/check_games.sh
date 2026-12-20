@@ -16,10 +16,10 @@ mkdir -p "$OUT"
 coin_frame() {
   case $1 in
     donpachi) echo 1000;; ddonpach) echo 2100;; dfeveron) echo 1400;; esprade) echo 2700;; guwange) echo 2300;;
-    *) echo 2500;;
+    *) echo 4000;;   # CV1000 boards boot slower
   esac
 }
-GAMES=("$@"); [ ${#GAMES[@]} -gt 0 ] || GAMES=(donpachi ddonpach dfeveron esprade guwange)
+GAMES=("$@"); [ ${#GAMES[@]} -gt 0 ] || GAMES=(donpachi ddonpach dfeveron esprade guwange mushisam ibara deathsml espgal2 futari15 pinkswts mmpork ddpdfk akatana ddpsdoj)
 fail=0
 for g in "${GAMES[@]}"; do
   zip=$(find "$ROMS" -name "$g.zip" 2>/dev/null | head -1)

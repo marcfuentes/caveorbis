@@ -1,7 +1,7 @@
 #include "../src/core/audio/drc_resampler.hpp"
 #include "../src/core/audio/ymz280b/ymz280b.hpp"
-#include "../src/core/audio/ymz770c/ymz770c.hpp"
 #include "../src/core/machines/machine_interface.hpp"
+#include "test_support.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -114,45 +114,23 @@ int run_audio_drc_tests() {
         }
     }
 
-    // Verify YMZ770C AMMS-A (MPEG-1 Layer 2) frame decoder + LA4708 filter
-    {
-        std::vector<cave::u8> amms_rom(4096, 0x55);
-        // Phrase 0 table entry -> offset 0x000040
-        amms_rom[0] = 0x00; amms_rom[1] = 0x00; amms_rom[2] = 0x00; amms_rom[3] = 0x40;
-        // Valid MPEG-1 Layer 2 sync header at 0x40: 0xFF 0xFD 0x90 0x00 (128kbps, 44.1kHz)
-        amms_rom[0x40] = 0xFF; amms_rom[0x41] = 0xFD; amms_rom[0x42] = 0x90; amms_rom[0x43] = 0x00;
-        // Non-zero subband allocation & scalefactors
-        for (std::size_t k = 0x44; k < 0x180; ++k) amms_rom[k] = static_cast<cave::u8>((k * 37) | 0x22);
-
-        cave::Ymz770c ymz770;
-        ymz770.init(amms_rom.data(), amms_rom.size());
-        ymz770.write_reg(0, 0x00); ymz770.write_reg(1, 0x00);
-        ymz770.write_reg(0, 0x01); ymz770.write_reg(1, 0x00);
-        ymz770.write_reg(0, 0x02); ymz770.write_reg(1, 0xFF);
-        ymz770.write_reg(0, 0x03); ymz770.write_reg(1, 0x80); // Key on
-
-        std::vector<cave::s16> pcm770(1024 * 2, 0);
-        ymz770.generate_samples(pcm770.data(), 1024, 48000.0, true);
-        bool amms_nz = false;
-        for (cave::s16 s : pcm770) if (s != 0) { amms_nz = true; break; }
-        if (!amms_nz) {
-            std::printf("FAIL test_audio_drc: YMZ770C AMMS-A frame produced silence\n");
-            return 1;
-        }
-    }
-
-    // Zero-heap-alloc test: 600 frames of Cv1kMachine::run_frame() + generate_audio()
+    // Zero-heap-alloc test: 600 frames of Cv1kMachine::run_frame() + generate_audio() on a synthetic CV1000 set
     {
         auto m = cave::create_cv1k_machine();
         cave::RomArchive arch;
-        m->load_rom(arch, "mushisam");
+        cave::testing::add_synthetic_cv1k_set(arch);
+        if (!m->load_rom(arch, "test")) {
+            std::printf("FAIL test_audio_drc: could not load the synthetic CV1000 set\n");
+            return 1;
+        }
         cave::MachineConfig cfg{};
-        cfg.headless = true;
         std::vector<cave::s16> audio_out(800 * 2, 0);
 
-        // Warm up 1 frame, then assert 0 heap allocations for 600 frames
-        m->run_frame(0xFFFF, 0xFFFF, cfg);
-        m->generate_audio(audio_out.data(), 800);
+        // Warm up a few frames (caches and tables grow once), then assert 0 heap allocations for 600 frames
+        for (int f = 0; f < 4; ++f) {
+            m->run_frame(0xFFFF, 0xFFFF, cfg);
+            m->generate_audio(audio_out.data(), 800);
+        }
 
         g_alloc_count.store(0, std::memory_order_relaxed);
         g_track_allocs.store(true, std::memory_order_release);

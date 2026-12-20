@@ -10,7 +10,7 @@ License: **GPL-3.0-only** (see `LICENSE`).
 | Board | Games | Status |
 | :--- | :--- | :--- |
 | CAVE 68000 | DonPachi, DoDonPachi, Dangun Feveron, ESP Ra.De., Guwange | **Work on Mac** (picture, sound, gameplay, save states). Sound still to be confirmed by ear. Not tested on a PS4 |
-| CAVE CV1000 | Mushihimesama, Ibara, Deathsmiles, Futari, Espgaluda II, etc. | **Does not work**: loads, but does not show the game |
+| CAVE CV1000 | Mushihimesama, Ibara, Deathsmiles, Futari, Espgaluda II, Pink Sweets, Muchi Muchi Pork!, DoDonPachi DaiFukkatsu, Akai Katana, SaiDaiOuJou | **Work on Mac** (picture, sound, gameplay, save states), using the board model from [spelunkomp](https://github.com/tmcleroy/spelunkomp) (GPL-3.0). Sound still to be confirmed by ear. Speed on a PS4 is unknown and may not reach full speed |
 | IGS PGM | Ketsui, Espgaluda, DoDonPachi DaiOuJou | **Does not work**: decryption and protection not implemented |
 
 The work plan is in [`PRD_MULTIBOARD.md`](PRD_MULTIBOARD.md). A game only counts as supported if its title screen and

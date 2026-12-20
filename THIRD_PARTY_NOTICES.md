@@ -41,8 +41,49 @@ Copyright of the MAME contributors named in each file (Luca Elia, Paul Priest, D
     WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## spelunkomp (GPL-3.0-only) — reference
+## spelunkomp (GPL-3.0-only) — incorporated code and reference
 
-https://github.com/tmcleroy/spelunkomp (commit c08663bf). Used as documentation of the boards (measured frame rate,
-where drawing happens, per-game maps). Files incorporated in phases 3 and 4 of `PRD_MULTIBOARD.md` will keep their
-copyright header (Tommy McLeroy) and will be listed here.
+https://github.com/tmcleroy/spelunkomp (commit c08663bf), Copyright (C) 2026 Tommy McLeroy.
+
+**Incorporated (CV1000 board)** into `third_party/spelunkomp/`, unmodified, each file keeping its own
+`SPDX-License-Identifier: GPL-3.0-only` and copyright header:
+
+- `machine/`: `cv1000`, `sh3`, `sh3_ops`, `blitter`, `nand`, `rtc9701`, `ymz770`, `amm_decoder`, `bus_timing`,
+  `bus_timing_ref`, `bus_timing_shadow`, `inputs`
+- `runtime/`: `state`, `blocks`, `dispatch`, `no_blocks`
+
+`src/core/machines/cv1k_machine.cpp` is this project's adapter around them. Per spelunkomp's own notices, those files were
+written with these references: MAME's `cv1k.cpp` / `cv1k_v.cpp` (memory map, blitter operations and blending, BSD-3-Clause,
+David Haywood, Luca Elia, MetalliC), `rtc9701.cpp` (Angelo Salese, David Haywood), `nandflash.cpp` (Raphael Nabet),
+`ymz770.cpp` (R. Belmont, MetalliC, Olivier Galibert), buffi's "CV1000 Blitter Research", and the SH7709S timing
+below. The SH-3 core and the block dispatcher are adapted from the same author's SH-4 ports (GPL-3.0-only).
+
+Also used as documentation of the other boards (measured frame rate, where drawing happens, per-game maps); the files for
+those boards are not included yet.
+
+## HyperSquid3 (BSD-2-Clause): the SH7709S's timing
+
+`third_party/spelunkomp/machine/bus_timing.h` (the CPU's cache, bus and pipeline timing: the CV1000's "Slowdown as the
+board") is spelunkomp's own code, written from the SH7709S hardware manual (Renesas, REJ09B0081) and the SH-3 software manual,
+with the cycles each case takes measured on [HyperSquid3](https://github.com/ika-musume/HS3) (HS3), ika-musume's
+SH7709S in SystemVerilog, run under Verilator on a CV1000 board around it (docs/SLOWDOWN.md, "Checked against HS3").
+No HS3 source is in this repository. The file's author had read MAME's `src/devices/cpu/sh/sh7709s.cpp` (Jesus Ramos), which
+the file followed before; it was written afresh and none of MAME's model is left in it.
+
+    Copyright (c) 2024, Raki
+
+    Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+    following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this list of conditions and the
+       following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the
+       following disclaimer in the documentation and/or other materials provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+    INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+    WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+    USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

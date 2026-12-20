@@ -1,6 +1,7 @@
 #include "../src/core/common/save_state.hpp"
 #include "../src/core/machines/machine_interface.hpp"
 #include "../src/ui/osd.hpp"
+#include "test_support.hpp"
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -54,14 +55,40 @@ int run_savestate_tests() {
         return 1;
     }
 
-    // Verify Cv1kMachine dirty-page Save State roundtrip & multithreaded blitter shutdown
-    auto cv1k = cave::create_cv1k_machine();
-    cave::RomArchive empty_rom;
-    cv1k->load_rom(empty_rom, "mushisam");
-    std::vector<cave::u8> cv1k_st;
-    if (!cv1k->serialize_state(cv1k_st) || !cv1k->deserialize_state(cv1k_st)) {
-        std::printf("FAIL test_savestate: Cv1kMachine state roundtrip failed\n");
-        return 1;
+    // CV1000: a state saved after some frames, restored into a second machine, gives the same next frames
+    {
+        cave::RomArchive arch;
+        cave::testing::add_synthetic_cv1k_set(arch);
+        auto a = cave::create_cv1k_machine();
+        if (!a->load_rom(arch, "test")) {
+            std::printf("FAIL test_savestate: could not load the synthetic CV1000 set\n");
+            return 1;
+        }
+        cave::MachineConfig cfg{};
+        for (int i = 0; i < 5; ++i) a->run_frame(0xFFFF, 0xFFFF, cfg);
+        std::vector<cave::u8> st;
+        if (!a->serialize_state(st) || st.size() < 64u * 1024 * 1024) {
+            std::printf("FAIL test_savestate: CV1000 state is missing or too small (%zu bytes)\n", st.size());
+            return 1;
+        }
+        cave::RomArchive arch2;
+        cave::testing::add_synthetic_cv1k_set(arch2);
+        auto b = cave::create_cv1k_machine();
+        if (!b->load_rom(arch2, "test") || !b->deserialize_state(st)) {
+            std::printf("FAIL test_savestate: CV1000 state could not be restored\n");
+            return 1;
+        }
+        std::vector<cave::u8> sa, sb;
+        for (int i = 0; i < 3; ++i) {
+            a->run_frame(0xFFFF, 0xFFFF, cfg);
+            b->run_frame(0xFFFF, 0xFFFF, cfg);
+        }
+        a->serialize_state(sa);
+        b->serialize_state(sb);
+        if (sa != sb) {
+            std::printf("FAIL test_savestate: CV1000 machines diverged after restoring a state\n");
+            return 1;
+        }
     }
 
     std::printf("PASS test_savestate\n");

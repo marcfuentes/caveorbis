@@ -1,16 +1,15 @@
 #include "../src/core/common/rewind_buffer.hpp"
 #include "../src/ui/hitbox_overlay.hpp"
+#include "test_support.hpp"
+#include <memory>
 #include <cstdio>
 #include <vector>
 
 int run_rewind_hitbox_tests() {
     // 1. Test RAM RewindBuffer with Cv1kMachine
     {
-        auto m = cave::create_cv1k_machine();
-        cave::RomArchive arch;
-        m->load_rom(arch, "mushisam");
+        auto m = std::make_unique<cave::testing::CounterMachine>();
         cave::MachineConfig cfg{};
-        cfg.headless = true;
 
         cave::RewindBuffer rewind;
         rewind.init(120, m->state_size() + 4096);
@@ -31,6 +30,10 @@ int run_rewind_hitbox_tests() {
                 std::printf("FAIL test_rewind_hitbox: rewind.pop failed at step %d\n", i);
                 return 1;
             }
+        }
+        if (m->counter != 6) { // ten states pushed (1..10); five pops leave the state of the 6th push
+            std::printf("FAIL test_rewind_hitbox: expected counter=6 after rewinding, got %llu\n", static_cast<unsigned long long>(m->counter));
+            return 1;
         }
         if (rewind.count() != 5) {
             std::printf("FAIL test_rewind_hitbox: expected count=5 after pop, got %zu\n", rewind.count());

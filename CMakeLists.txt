@@ -39,15 +39,9 @@ add_library(caveorbis_core STATIC
     src/core/common/rom_loader.cpp
     src/core/common/save_state.cpp
     src/core/common/rewind_buffer.cpp
-    src/core/cpu/sh3/sh3_interp.cpp
-    src/core/cpu/sh3/sh3_cache.cpp
-    src/core/cpu/sh3/sh3_jit_x64.cpp
     src/core/cpu/m68k/m68k.cpp
-    src/core/video/ep1c12/ep1c12_frontend.cpp
-    src/core/video/ep1c12/ep1c12_blitter.cpp
     src/core/video/cave1_vdp/cave1_vdp.cpp
     src/core/video/pgm_vdp/pgm_vdp.cpp
-    src/core/audio/ymz770c/ymz770c.cpp
     src/core/audio/ymz280b/ymz280b.cpp
     src/core/audio/okim6295/okim6295.cpp
     src/core/audio/ics2115/ics2115.cpp
@@ -62,6 +56,13 @@ add_library(caveorbis_core STATIC
     src/platform/ps4/ps4_jit.cpp
     src/platform/ps4/ps4_threads.cpp
     third_party/z80/z80.c
+    third_party/spelunkomp/machine/sh3.cpp
+    third_party/spelunkomp/machine/blitter.cpp
+    third_party/spelunkomp/machine/cv1000.cpp
+    third_party/spelunkomp/machine/ymz770.cpp
+    third_party/spelunkomp/machine/amm_decoder.cpp
+    third_party/spelunkomp/runtime/dispatch.cpp
+    third_party/spelunkomp/runtime/no_blocks.cpp
     third_party/miniz/miniz_tinfl.c
     third_party/lz4/lz4.c
 )
@@ -75,6 +76,10 @@ target_compile_options(caveorbis_core PRIVATE
     ${CAVEORBIS_WARNINGS}
     ${CAVEORBIS_ARCH_FLAGS}
 )
+
+# Third-party code (spelunkomp's CV1000 board): built without our strict warnings
+file(GLOB SPELUNKOMP_SOURCES third_party/spelunkomp/machine/*.cpp third_party/spelunkomp/runtime/*.cpp)
+set_source_files_properties(${SPELUNKOMP_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 
 if(BUILD_PS4)
     add_library(ps4_libjbc STATIC
@@ -129,25 +134,13 @@ else()
             "-framework Cocoa" "-framework QuartzCore" "-framework AudioToolbox")
     endif()
 
-    add_executable(sh3_recomp
-        tools/sh3_recomp/main.cpp
-        tools/sh3_recomp/cfg_analyzer.cpp
-        tools/sh3_recomp/cpp_emitter.cpp
-    )
-    target_include_directories(sh3_recomp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_compile_options(sh3_recomp PRIVATE ${CAVEORBIS_WARNINGS} ${CAVEORBIS_ARCH_FLAGS})
-
     if(BUILD_TESTS)
         enable_testing()
         add_executable(caveorbis_tests
             tests/test_main.cpp
-            tests/test_sh3.cpp
-            tests/test_ep1c12.cpp
             tests/test_m68k_z80.cpp
-            tests/test_x64_emitter.cpp
             tests/test_audio_drc.cpp
             tests/test_savestate.cpp
-            tests/test_aot_lockstep.cpp
             tests/test_rewind_hitbox.cpp
         )
         target_link_libraries(caveorbis_tests PRIVATE caveorbis_core Threads::Threads)

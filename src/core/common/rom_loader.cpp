@@ -76,6 +76,19 @@ bool RomArchive::load_directory(const std::string& dir_path) {
     return !entries_.empty();
 }
 
+void RomArchive::add_entry(std::string name, std::vector<u8> data) {
+    RomEntry e;
+    e.name = std::move(name);
+    e.crc32 = compute_crc32(data.data(), data.size());
+    e.data = std::move(data);
+    entries_.push_back(std::move(e));
+}
+
+std::vector<u8> RomArchive::take_data(const RomEntry* entry) const {
+    // entries_ is never const-qualified storage; the const API is only a promise to the callers of load_rom()
+    return std::move(const_cast<RomEntry*>(entry)->data);
+}
+
 const RomEntry* RomArchive::find_by_name(const std::string& name) const {
     for (const auto& e : entries_) {
         if (e.name == name) return &e;
