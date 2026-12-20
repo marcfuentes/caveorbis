@@ -1,0 +1,12 @@
+build-pc/
+build-ps4/
+*.zip
+*.7z
+*.pkg
+*.elf
+*.oelf
+.DS_Store
+work/
+
+# No license declared upstream: not redistributed (see THIRD_PARTY_NOTICES.md and README.md)
+third_party/ps4-libjbc/

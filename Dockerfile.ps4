@@ -1,0 +1,29 @@
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
+ENV PATH="${OO_PS4_TOOLCHAIN}/bin/linux:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    clang \
+    lld \
+    llvm \
+    curl \
+    unzip \
+    ca-certificates \
+    python3 \
+    && echo "deb http://security.ubuntu.com/ubuntu focal-security main" > /etc/apt/sources.list.d/focal-security.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libssl1.1 \
+    && rm -rf /etc/apt/sources.list.d/focal-security.list /var/lib/apt/lists/*
+
+# Fetch OpenOrbis PS4 Toolchain release (v0.5.4, LLVM 18; archive already contains OpenOrbis/PS4Toolchain/)
+RUN mkdir -p /opt && \
+    curl -fL "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz" \
+    | tar -xz -C /opt
+
+WORKDIR /workspace
+CMD ["bash", "ps4_pkg/build_pkg.sh"]
