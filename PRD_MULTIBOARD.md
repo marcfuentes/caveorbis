@@ -274,6 +274,30 @@ above is a guess), so **an interpreter-only CV1000 will most likely not reach 60
 tells the cost on this Mac; the PS4 must be measured. This makes 5.3 item 3 (ahead-of-time translation of the game's
 SH-3 code, as spelunkomp does with `tools/translate.py`) the main lever, plus a SIMD blitter.
 
+**Superseded on 2026-12-25: what a frame costs in play, in host instructions.** Milliseconds on an Apple M1 mislead: it runs
+this code at 5 to 6 instructions a cycle, a Jaguar at 1.6 GHz can never pass 2 and has 26.7 million cycles a frame. Million
+instructions a frame of emulation (no pixels), mean of the busiest 10 seconds of a scripted run:
+
+| Game | Exact, interpreter (before) | Fast, decoded blocks (now) |
+| :--- | :--- | :--- |
+| DoDonPachi DaiFukkatsu | 109.0 | 12.9 |
+| Pink Sweets | 121.2 | 15.7 |
+| Ibara | 102.8 | 15.8 |
+| Deathsmiles | 85.9 | 11.2 |
+| Espgaluda II | 67.7 | 8.8 |
+| Futari 1.5 | 57.9 | 7.7 |
+| Mushihimesama | 43.1 | 6.2 |
+| Muchi Muchi Pork! / SaiDaiOuJou / Akai Katana | not measured | 13.9 / 12.1 / 11.7 |
+
+- "Fast" is the timing model off, the games' wait loops skipped, and blocks run from a decoded copy
+  (`third_party/spelunkomp/runtime/fast_blocks.cpp`). It is exact against the interpreter with the same setting: same
+  pictures and sound in all ten games, and random programs in `tests/test_sh3_fast_blocks.cpp`.
+- Drawing is on a second core (`src/core/video/cv1k_raster.cpp`), eight pixels at a time: DaiFukkatsu's drawing went from
+  28.5 to 11.9 million instructions at the 95th percentile.
+- spelunkomp's translated code (tried outside the repository, DaiFukkatsu, frames 6000-7000) costs 13.8 with its timing
+  model off and 40.7 with it exact, so translating each game is no longer needed for Fast, and does not make Exact fit.
+- **Still unmeasured on a PS4.** `perf.log` gives the console's real rate.
+
 **5.3 According to what is measured:**
 1. Blitter drawing on another core. The game does not read VRAM, so only the order of operations must be preserved.
 2. Reduced timing simulation.
@@ -370,7 +394,7 @@ license; and the decisions the owner needs to make.
 - **PS4 speed**: see 5.2. Interpreter-only is probably too slow.
 - PS4 memory: a CV1000 needs about 230 MB (138 MB NAND, 64 MB VRAM, 16 MB RAM, ROMs) plus the ROM archive while loading.
   Our `.zip` reader inflates bit by bit (slow on large NAND images) and `RomArchive::take_data` avoids one 138 MB copy.
-- The "Lighter" timing mode and spelunkomp's native-block mode are not wired in.
+- The "Lighter" timing mode is not wired in.
 - Save states are too large for 10 in-RAM slots on a PS4; a leaner slot policy is needed for CV1000.
 
 **Third-party files added:** the 21 spelunkomp files above (GPL-3.0-only), listed in `THIRD_PARTY_NOTICES.md` together with

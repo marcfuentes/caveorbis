@@ -21,9 +21,15 @@ public:
 
     virtual bool load_rom(const RomArchive& archive, const std::string& set_name) = 0;
     virtual void reset() = 0;
+    // Writes what the game keeps between runs (settings, high scores), if it has changed
+    virtual void flush_saves() {}
 
     // Executes one arcade frame; writes RGB555 pixels to fb_out (width x height)
     virtual void run_frame(u16 input_p1, u16 input_p2, const MachineConfig& cfg) = 0;
+
+    // Whether a frame run with cfg.headless leaves the next frames' pictures as they would have been (a board that draws
+    // into memory it keeps cannot leave a frame undrawn)
+    virtual bool can_skip_drawing() const { return false; }
 
     // Audio output (48 kHz stereo PCM interleaved or native mono/stereo samples)
     virtual void generate_audio(s16* out_stereo_48k, std::size_t num_frames) = 0;

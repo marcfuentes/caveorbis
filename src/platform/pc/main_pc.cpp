@@ -9,6 +9,11 @@
 #include <memory>
 #include <string>
 #include <vector>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 namespace cave {
 std::unique_ptr<MachineInterface> create_cave1_machine();
@@ -72,9 +77,26 @@ u64 fnv(const void* d, std::size_t n, u64 h = 0xCBF29CE484222325ull) {
 }
 } // namespace
 
+namespace {
+// Host instructions and cycles run so far by this process (0 where the system does not count them). Instructions per
+// frame carry over to another CPU far better than milliseconds do
+struct HostCounters { u64 instructions = 0, cycles = 0; };
+HostCounters host_counters() {
+    HostCounters c;
+#if defined(__APPLE__)
+    rusage_info_v4 ri{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) == 0) {
+        c.instructions = ri.ri_instructions;
+        c.cycles = ri.ri_cycles;
+    }
+#endif
+    return c;
+}
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("Usage: %s <rom.zip> [frames] [--shot FRAME:file.bmp]... [--press FRAME:DURATION:HEX_MASK]... [--wav file.wav] [--check-state FRAME:N] [--slowdown full|light|off] [--headless]\n"
+        std::printf("Usage: %s <rom.zip> [frames] [--shot FRAME:file.bmp]... [--press FRAME:DURATION:HEX_MASK]... [--wav file.wav] [--check-state FRAME:N] [--slowdown full|light|off] [--headless] [--bench file.csv]\n"
                     "Mask: 1 up, 2 down, 4 left, 8 right, 10 shot, 20 bomb, 40 button 3, 80 coin, 100 start\n", argv[0]);
         return 0;
     }
@@ -82,7 +104,7 @@ int main(int argc, char** argv) {
     int frames = 60;
     std::vector<std::pair<int, std::string>> shots;
     std::vector<Press> presses;
-    std::string wav;
+    std::string wav, bench;
     int check_state_at = -1, check_state_len = 0;
     SlowdownMode slowdown = SlowdownMode::AuthenticHardware;
     bool headless = false;
@@ -103,6 +125,7 @@ int main(int argc, char** argv) {
             presses.push_back(p);
             ++i;
         } else if (a == "--wav") { wav = next; ++i; }
+        else if (a == "--bench") { bench = next; ++i; } // run_frame's cost, frame by frame
         else if (a == "--headless") headless = true; // no pixels drawn (measuring the CPU alone)
         else if (a == "--slowdown") { // CV1000 timing model: full (as the board), light, off
             const std::string v = next;
@@ -188,8 +211,21 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    FILE* bench_file = bench.empty() ? nullptr : std::fopen(bench.c_str(), "w");
+    if (bench_file) std::fprintf(bench_file, "frame,ms,instructions,cycles\n");
     for (int i = 0; i < frames; ++i) {
-        machine->run_frame(held(i), 0xFFFF, cfg);
+        if (bench_file) {
+            const HostCounters c0 = host_counters();
+            const auto b0 = std::chrono::steady_clock::now();
+            machine->run_frame(held(i), 0xFFFF, cfg);
+            const double frame_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();
+            const HostCounters c1 = host_counters();
+            std::fprintf(bench_file, "%d,%.4f,%llu,%llu\n", i, frame_ms,
+                         static_cast<unsigned long long>(c1.instructions - c0.instructions),
+                         static_cast<unsigned long long>(c1.cycles - c0.cycles));
+        } else {
+            machine->run_frame(held(i), 0xFFFF, cfg);
+        }
         machine->generate_audio(audio.data(), audio.size() / 2);
         if (!wav.empty()) pcm.insert(pcm.end(), audio.begin(), audio.end());
         for (const auto& s : shots) {
@@ -197,6 +233,7 @@ int main(int argc, char** argv) {
         }
     }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (bench_file) std::fclose(bench_file);
     if (!wav.empty() && !write_wav(wav, pcm)) std::fprintf(stderr, "Could not write %s\n", wav.c_str());
     std::printf("%d frames, %.3f ms per frame (%ux%u @ %.2f Hz)\n", frames, ms / (frames > 0 ? frames : 1),
                 machine->width(), machine->height(), machine->native_refresh_hz());

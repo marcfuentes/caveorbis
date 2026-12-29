@@ -9,7 +9,9 @@ namespace cave {
 class Ymz280b {
 public:
     static constexpr int kNumVoices = 8;
-    static constexpr double kNativeRate = 44100.0; // 16.9344 MHz / 384
+    // The voices advance at twice the chip's 44.1 kHz output rate (MAME: INTERNAL_SAMPLE_RATE = master_clock * 2, with
+    // output_step = fnum + 1 at 9 fractional bits). Calling next_sample() at 44.1 kHz plays everything an octave low.
+    static constexpr double kNativeRate = 88200.0; // 2 x 16.9344 MHz / 384
 
     // All state lives here (serializable with memcpy)
     struct Voice {

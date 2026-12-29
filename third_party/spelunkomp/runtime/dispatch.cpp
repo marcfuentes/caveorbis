@@ -336,6 +336,11 @@ void SH3::RunBlocks(uint64 stop) {
                 if (countInterpreted) [[unlikely]] {
                     m_interpretedAt[PC]++;
                 }
+                // (CaveOrbis, 2026-12-25: not in spelunkomp) With the timing model off, blocks that have no translation
+                // run from a decoded copy, the games' waits worked out ahead there too (runtime/fast_blocks.cpp)
+                if (fastBlocks && RunFast()) {
+                    continue;
+                }
                 InterpretBlock();
                 interpretedBlocks++;
             }

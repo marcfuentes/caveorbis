@@ -24,7 +24,8 @@ enum class HardwareBoard : u8 {
 enum class Orientation : u8 {
     Yoko    = 0, // 0 deg
     TateCW  = 1, // 90 deg CW
-    TateCCW = 2  // 270 deg CCW
+    TateCCW = 2, // 270 deg CCW
+    Yoko180 = 3  // upside down
 };
 
 enum class SyncMode : u8 {

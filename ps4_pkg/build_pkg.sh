@@ -7,7 +7,9 @@ PKG_STAGING="${BUILD_DIR}/pkg_staging"
 OO_TOOLCHAIN="${OO_PS4_TOOLCHAIN:-/opt/OpenOrbis/PS4Toolchain}"
 BIN_DIR="${OO_TOOLCHAIN}/bin/linux"
 
-echo "[CaveOrbis] Building PS4 ELF..."
+# The package's version is the project's (CMakeLists.txt): 1.14 -> 01.14
+PKG_VERSION="$(sed -n 's/^project(CaveOrbis VERSION \([0-9]*\)\.\([0-9]*\).*/\1 \2/p' "${ROOT_DIR}/CMakeLists.txt" | awk '{printf "%02d.%02d", $1, $2}')"
+echo "[CaveOrbis] Building PS4 ELF ${PKG_VERSION}..."
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Ninja \
     -DBUILD_PS4=ON \
     -DCMAKE_TOOLCHAIN_FILE="${ROOT_DIR}/cmake/ps4-openorbis.cmake"
@@ -42,7 +44,7 @@ fi
 # 4. Generate param.sfo (must include DOWNLOAD_DATA_SIZE and SYSTEM_VER for PS4 installer)
 "${BIN_DIR}/PkgTool.Core" sfo_new "${PKG_STAGING}/sce_sys/param.sfo"
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" APP_TYPE --type Integer --maxsize 4 --value 1
-"${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" APP_VER --type Utf8 --maxsize 8 --value "01.13"
+"${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" APP_VER --type Utf8 --maxsize 8 --value "${PKG_VERSION}"
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" ATTRIBUTE --type Integer --maxsize 4 --value 0
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" CATEGORY --type Utf8 --maxsize 4 --value "gd"
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-CAVE00001_00-CAVEORBIS0000001"
@@ -50,7 +52,7 @@ fi
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" SYSTEM_VER --type Integer --maxsize 4 --value 0
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" TITLE --type Utf8 --maxsize 128 --value "CaveOrbis"
 "${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" TITLE_ID --type Utf8 --maxsize 12 --value "CAVE00001"
-"${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" VERSION --type Utf8 --maxsize 8 --value "01.13"
+"${BIN_DIR}/PkgTool.Core" sfo_setentry "${PKG_STAGING}/sce_sys/param.sfo" VERSION --type Utf8 --maxsize 8 --value "${PKG_VERSION}"
 
 # 5. Generate GP4 (relative to PKG_STAGING) and build CaveOrbis.pkg
 (

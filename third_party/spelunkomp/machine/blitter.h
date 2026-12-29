@@ -111,6 +111,10 @@ public:
     // the software blitter draws nothing (VRAM is then the GPU's, and `vram` is brought up to date only when asked)
     NativeList *native = nullptr;
     bool rasterize = true;
+    // (CaveOrbis, 2026-12-25) Draws steps noted in `native` into `vram` (kVramWidth x kVramHeight), with the software
+    // blitter's own code: for a list noted with `rasterize` off and drawn on another thread
+    static void Replay(const NativeList &list, uint16_t *vram);
+    static bool vectorised; // (CaveOrbis: machine/blit_vector.h used; off only to compare with it)
 
     std::vector<uint16_t> vram; // kVramWidth x kVramHeight: bit 15 opaque, then red, green, blue (5 bits each)
     uint32_t scrollX = 0, scrollY = 0, clipX = 0, clipY = 0, listAddress = 0;

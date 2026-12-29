@@ -1,15 +1,17 @@
 #include "../platform_interface.hpp"
 #include "ps4_video.hpp"
 #include "ps4_io.hpp"
+#include "ps4_diag.hpp"
 #include "../../core/common/profiler.hpp"
 #include "../../core/common/rom_loader.hpp"
 #include "../../core/common/save_state.hpp"
 #include "../../core/common/spsc_queue.hpp"
 #include "../../core/machines/machine_interface.hpp"
-#include "../../ui/osd.hpp"
+#include "../../ui/app_ui.hpp"
 #include "../../ui/rom_catalog.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -22,6 +24,7 @@
 #include <sys/stat.h>
 
 #if defined(CAVEORBIS_PLATFORM_PS4)
+#include <orbis/SystemService.h>
 #include <orbis/libkernel.h>
 #endif
 
@@ -37,6 +40,8 @@ std::unique_ptr<MachineInterface> create_cave1_machine();
 std::unique_ptr<MachineInterface> create_cv1k_machine();
 std::unique_ptr<MachineInterface> create_pgm_machine();
 } // namespace cave
+
+static constexpr const char* kSettingsPath = "/data/caveorbis/config/settings.cfg";
 
 static void ensure_ps4_dirs() {
     const char* dirs[] = {
@@ -146,19 +151,6 @@ static bool copy_file_buffered(const std::string& src, const std::string& dst) {
     return ok;
 }
 
-static int import_roms_from_usb() {
-    std::vector<RomItem> usb_roms;
-    scan_usb_zips(usb_roms);
-    int imported = 0;
-    for (const auto& item : usb_roms) {
-        const std::string dst = std::string("/data/caveorbis/roms/") + item.display_name;
-        if (copy_file_buffered(item.full_path, dst)) {
-            imported++;
-        }
-    }
-    return imported;
-}
-
 // Available flexible memory (MB) for diagnostics in launch.log; -1 if it cannot be queried
 static long flex_mem_mb() {
 #if defined(CAVEORBIS_PLATFORM_PS4)
@@ -189,13 +181,13 @@ static bool archive_looks_cv1000(const cave::RomArchive& a) {
 
 static bool launch_rom_item(const RomItem& item,
                             std::unique_ptr<cave::MachineInterface>& machine,
-                            cave::OsdSettings& settings,
                             cave::SaveStateManager& save_mgr,
-                            std::string& error_msg) {
-    FILE* llog = std::fopen("/data/caveorbis/logs/launch.log", "w");
+                            cave::Str& error) {
+    FILE* llog = std::fopen("/data/caveorbis/logs/launch.log", "a");
     auto lstep = [&](const char* msg) {
+        cave::set_activity(msg);
         if (llog) {
-            std::fprintf(llog, "%s  [flex_free=%ld MB]\n", msg, flex_mem_mb());
+            std::fprintf(llog, "%s  [flex_free=%ld MB, large blocks=%zu MB]\n", msg, flex_mem_mb(), cave::large_memory_in_use() >> 20);
             std::fflush(llog);
         }
     };
@@ -203,7 +195,7 @@ static bool launch_rom_item(const RomItem& item,
         if (llog) std::fclose(llog);
         return ok;
     };
-    if (llog) { std::fprintf(llog, "ROM: %s\n", item.full_path.c_str()); std::fflush(llog); }
+    if (llog) { std::fprintf(llog, "==== CaveOrbis " CAVEORBIS_VERSION "  ROM: %s\n", item.full_path.c_str()); std::fflush(llog); }
 
     // Destroy the previous machine BEFORE loading another (avoids holding two machines + two ROMs in RAM)
     lstep("0. release previous machine");
@@ -218,7 +210,7 @@ static bool launch_rom_item(const RomItem& item,
         cave::RomArchive archive;
         if (!archive.load_zip(item.full_path)) {
             lstep("1b. load_zip FAILED");
-            error_msg = "FAILED TO READ ZIP";
+            error = cave::Str::BadZip;
             return finish(false);
         }
         if (llog) {
@@ -241,7 +233,7 @@ static bool launch_rom_item(const RomItem& item,
             lstep("   unknown set, CV1000 layout detected (u2 NAND) -> custom CV1000");
         } else {
             lstep("2b. UNKNOWN ROM SET - not launching");
-            error_msg = "UNKNOWN ROM SET: " + item.display_name;
+            error = cave::Str::UnknownSet;
             return finish(false);
         }
 
@@ -251,7 +243,7 @@ static bool launch_rom_item(const RomItem& item,
         else machine = cave::create_pgm_machine();
         if (!machine) {
             lstep("3b. create_machine FAILED");
-            error_msg = "MACHINE INIT FAILED";
+            error = cave::Str::BadSet;
             return finish(false);
         }
 
@@ -259,26 +251,82 @@ static bool launch_rom_item(const RomItem& item,
         if (!machine->load_rom(archive, set_name)) {
             lstep("4b. load_rom FAILED");
             machine.reset();
-            error_msg = "INCOMPLETE ROM OR UNSUPPORTED: " + set_name;
+            error = cave::Str::BadSet;
             return finish(false);
         }
         lstep("4c. load_rom ok, releasing zip buffers");
     } // archive (decompressed data) is released here
 
-    settings.orientation = machine->default_orientation();
-    lstep("5. reserve_for_board (lazy)");
-    save_mgr.reserve_for_board(machine->state_size());
-    lstep("6. launch_rom_item ok");
+    lstep("5. launch_rom_item ok");
     return finish(true);
+}
+
+// The zip's name without folder or extension, in lower case: what a game's files are named after
+static std::string stem_of(const std::string& path) {
+    const std::size_t slash = path.find_last_of('/');
+    std::string s = slash == std::string::npos ? path : path.substr(slash + 1);
+    const std::size_t dot = s.rfind('.');
+    if (dot != std::string::npos) s.resize(dot);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+static std::vector<cave::GameItem> list_games() {
+    std::vector<cave::GameItem> games;
+    std::vector<std::string> on_console; // (scan_all_roms lists the console's own first)
+    for (const RomItem& rom : scan_all_roms()) {
+        const std::string name = stem_of(rom.full_path);
+        if (!rom.from_usb) on_console.push_back(name);
+        else if (std::find(on_console.begin(), on_console.end(), name) != on_console.end()) continue; // already copied: once is enough
+        cave::GameItem g;
+        g.path = rom.full_path;
+        g.file = rom.display_name;
+        g.usb = rom.from_usb;
+        const std::string stem = stem_of(rom.full_path);
+        if (const cave::CatalogEntry* e = cave::RomCatalog::identify_by_filename(rom.full_path)) {
+            g.title = stem == e->set_name ? std::string(e->title) : std::string(e->title) + " (" + stem + ")";
+            const std::string set = e->set_name;
+            const bool cave68k = set == "donpachi" || set == "ddonpach" || set == "dfeveron" || set == "esprade" || set == "guwange";
+            const bool works = e->board == cave::HardwareBoard::CaveCV1000 || (e->board == cave::HardwareBoard::Cave1stGen && cave68k);
+            g.support = works ? cave::GameItem::Support::Yes : cave::GameItem::Support::No;
+        } else {
+            g.title = stem;
+            g.support = cave::GameItem::Support::Unknown;
+        }
+        games.push_back(std::move(g));
+    }
+    return games;
+}
+
+static bool system_is_spanish() {
+#if defined(CAVEORBIS_PLATFORM_PS4)
+    int32_t language = 0;
+    if (sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG, &language) == 0) {
+        return language == 3 || language == 20; // Spanish of Spain, and of Latin America
+    }
+#endif
+    return false;
+}
+
+static const char* slowdown_name(cave::SlowdownMode mode) {
+    return mode == cave::SlowdownMode::None ? "FAST" : mode == cave::SlowdownMode::Reduced ? "LIGHT" : "EXACT";
 }
 
 int main() {
     const bool jb_ok = escape_ps4_sandbox();
     ensure_ps4_dirs();
+    // (before anything is written over: what the last run left, if it closed on its own, and a USB drive is in)
+    const int usb_drives_logged = cave::copy_logs_to_usb();
+    for (const char* name : {"/data/caveorbis/logs/launch.log", "/data/caveorbis/logs/perf.log", "/data/caveorbis/logs/crash.log"}) {
+        struct stat st{};
+        if (stat(name, &st) == 0 && st.st_size > 256 * 1024) std::remove(name);
+    }
+    cave::install_crash_log();
     FILE* boot_log = std::fopen("/data/caveorbis/logs/boot.log", "w");
     auto log_step = [&](const char* msg) {
         if (boot_log) { std::fprintf(boot_log, "%s\n", msg); std::fflush(boot_log); }
     };
+    log_step("CaveOrbis " CAVEORBIS_VERSION " built " __DATE__ " " __TIME__);
     log_step(jb_ok ? "0. escape_ps4_sandbox ok" : "0. escape_ps4_sandbox FAILED");
     log_step("1. ensure_ps4_dirs ok");
 
@@ -306,220 +354,319 @@ int main() {
     log_step(jit_ok ? "7. jit_smoke ok" : "7. jit_smoke interp fallback");
 
     // Audio thread pinned to Cluster 1 / Core 4
+    constexpr std::size_t kAudioCushion = 8; // grains (43 ms); a frame takes 3 to 4
     struct AudioGrain { cave::s16 samples[cave::Ps4Audio::kGrainSize * 2]; };
     cave::SpscQueue<AudioGrain, 16> audio_queue;
     std::atomic<bool> running{true};
+    std::atomic<cave::u32> audio_underruns{0};  // grains the audio output needed but the emulator had not produced
+    std::atomic<cave::u32> audio_grains{0};     // grains played from the queue
 
     std::thread audio_thread([&]() {
         cave::PlatformThreads::pin_to_core(4); // Core 4: Thread_Audio
         AudioGrain grain{};
-        double test_phase = 0.0;
+        bool playing = false; // a few grains are let gather before playing, also after running out: one short gap, not many
         while (running.load(std::memory_order_relaxed)) {
-            if (audio_queue.pop(grain)) {
+            if (playing && !audio_queue.pop(grain)) {
+                playing = false;
+                audio_underruns.fetch_add(1, std::memory_order_relaxed);
+            } else if (playing) {
+                audio_grains.fetch_add(1, std::memory_order_relaxed);
                 audio.submit(grain.samples);
-            } else {
-                audio.generate_test_tone_440hz(grain.samples, cave::Ps4Audio::kGrainSize, test_phase);
-                std::memset(grain.samples, 0, sizeof(grain.samples));
-                audio.submit(grain.samples);
+                continue;
             }
+            if (audio_queue.size() >= kAudioCushion) {
+                playing = true;
+                continue;
+            }
+            std::memset(grain.samples, 0, sizeof(grain.samples));
+            audio.submit(grain.samples);
         }
     });
 
-    cave::OsdManager osd;
-    cave::OsdSettings settings{};
-    cave::SaveStateManager save_mgr;
-    std::vector<cave::u16> ui_fb(320 * 240, 0x0842);
+    cave::Settings settings;
+    settings.load(kSettingsPath);
+    cave::AppUi ui(settings);
+    ui.set_system_spanish(system_is_spanish());
+    ui.set_games(list_games());
+    if (!jb_ok) ui.set_status(ui.str(cave::Str::NoSandbox));
+    else if (usb_drives_logged > 0) ui.set_status(ui.str(cave::Str::LogsCopied));
 
-    auto roms = scan_all_roms();
+    cave::Canvas canvas;
+    cave::Canvas toast_canvas(260, 24); // a line of text over the game
+    cave::SaveStateManager save_mgr;
     std::unique_ptr<cave::MachineInterface> machine;
-    std::vector<cave::u8> runahead_state;
     cave::MachineConfig mcfg{};
-    std::vector<cave::s16> audio_fifo((cave::Ps4Audio::kSampleRate / 60 + cave::Ps4Audio::kGrainSize) * 2);
+    std::vector<cave::s16> audio_fifo((cave::Ps4Audio::kSampleRate / 60 + 16 + cave::Ps4Audio::kGrainSize) * 2);
     std::size_t audio_fill = 0; // values pending in audio_fifo, always < one block between frames
 
     cave::write_selftest_json("/data/caveorbis/logs/selftest.json", telemetry, jit_ok, true);
 
+    bool in_menu = true;
+    std::string game_title, game_id;
+    cave::u32 latched = 0;       // buttons held on the way out of the menu: the game does not see them until let go
+    cave::u32 previous = 0;      // the buttons of the frame before
+    bool was_connected = true;
+    bool state_unsaved = false;  // a quick save not written to the drive yet
+    cave::u32 save_hold_frames = 0, toast_frames = 0, skips_in_row = 0, perf_skipped = 0;
+    cave::u32 frames_run = 0;    // since the game was launched or resumed
     cave::u64 frame_num = 0;
-    cave::u32 save_hold_frames = 0;
-    bool osd_open = true; // Start in ROM Browser / USB Importer
-    bool prev_osd_toggle = false;
-    cave::u16 prev_buttons = 0;
-    bool prev_triangle = false;
-    std::size_t selected_idx = 0;
     cave::u32 frames_since_launch = 0xFFFFFFFFu; // Detailed log of the first frames after launch
     auto frame_log = [&](const char* msg) {
+        cave::set_activity(msg);
         if (frames_since_launch >= 3) return;
         if (FILE* f = std::fopen("/data/caveorbis/logs/launch.log", "a")) {
             std::fprintf(f, "frame %u: %s\n", frames_since_launch, msg);
             std::fclose(f);
         }
     };
-    std::string status_msg = roms.empty()
-        ? (jb_ok ? "PLUG USB WITH .ZIP ROMS AND PRESS SQ" : "SANDBOX ESCAPE FAILED - NEED HEN")
-        : ("FOUND " + std::to_string(roms.size()) + " ROMS - PRESS X TO PLAY");
 
-    while (running.load(std::memory_order_relaxed)) {
-        if (settings.frame_delay_ms > 0) {
-            cave::PlatformThreads::sleep_us(settings.frame_delay_ms * 1000u);
+    const auto show_menu = [&]() {
+        ui.draw(canvas);
+        video_direct.present(canvas.pixels(), canvas.width(), canvas.height(), cave::Orientation::Yoko, false, false);
+    };
+    const auto show_busy = [&](const std::string& text) {
+        ui.draw(canvas);
+        cave::AppUi::draw_busy(canvas, text);
+        video_direct.present(canvas.pixels(), canvas.width(), canvas.height(), cave::Orientation::Yoko, false, false);
+    };
+    const auto toast = [&](cave::Str what) {
+        toast_canvas.clear(cave::rgb(30, 34, 54));
+        const std::string text = ui.str(what);
+        toast_canvas.text((toast_canvas.width() - cave::Canvas::text_width(text)) / 2, 4, text, cave::rgb(232, 232, 240));
+        toast_frames = 100;
+    };
+    const auto orientation = [&]() { return cave::orientation_for(settings.rotation, machine->default_orientation()); };
+
+    // Save states: one a game, kept in memory and on the console's drive. The file is named after the version too: a
+    // state is only good for the build that wrote it
+    const auto state_path = [&]() { return "/data/caveorbis/states/" + game_id + "_" CAVEORBIS_VERSION ".state"; };
+    const auto has_state = [&]() {
+        struct stat st{};
+        return stat(state_path().c_str(), &st) == 0 || state_unsaved;
+    };
+    const auto save_to_memory = [&]() {
+        std::vector<cave::u8> data;
+        return machine->serialize_state(data) && save_mgr.save_to_ram(0, frame_num, data.data(), data.size());
+    };
+    const auto save_to_drive = [&]() {
+        state_unsaved = !save_mgr.compress_and_write(0, state_path());
+        return !state_unsaved;
+    };
+    const auto load_state = [&]() {
+        std::vector<cave::u8> data;
+        if (!save_mgr.load_from_ram(0, data)) {
+            if (!save_mgr.read_and_decompress(0, state_path()) || !save_mgr.load_from_ram(0, data)) return false;
         }
+        return machine->deserialize_state(data);
+    };
 
-        // Late Input Polling
-        const auto pad = input.poll();
-        if (pad.osd_toggle && !prev_osd_toggle && machine) osd_open = !osd_open;
-        prev_osd_toggle = pad.osd_toggle;
-
-        const cave::u16 newly_pressed = static_cast<cave::u16>(pad.p1_buttons & ~prev_buttons);
-        const bool tri_pressed = pad.btn_triangle && !prev_triangle;
-        prev_buttons = pad.p1_buttons;
-        prev_triangle = pad.btn_triangle;
-
-        // Practice Mode Quick Save (0.4s hold = 24 frames) / Quick Load (instant)
-        if (machine && !osd_open) {
-            if (pad.quick_save_hold) {
-                if (++save_hold_frames == 24) {
-                    std::vector<cave::u8> st;
-                    if (machine->serialize_state(st)) {
-                        save_mgr.save_to_ram(static_cast<std::size_t>(settings.active_slot),
-                                             frame_num, st.data(), st.size());
-                    }
+    const auto show_pause = [&]() {
+        ui.show_pause(game_title, machine->framebuffer_rgb555(), machine->width(), machine->height(), orientation());
+    };
+    const auto pause = [&]() {
+        in_menu = true;
+        frames_run = 0;
+        show_pause();
+        machine->flush_saves(); // (the console closes an application without a word: nothing is left for later)
+        if (state_unsaved) {
+            show_busy(ui.str(cave::Str::Saving));
+            save_to_drive();
+        }
+        ui.set_has_state(has_state());
+    };
+    const auto resume = [&](cave::u32 held) {
+        in_menu = false;
+        latched = held;
+        frames_run = 0;
+        save_hold_frames = 0;
+    };
+    const auto run_command = [&](const cave::UiCommand& command, const cave::PadState& pad) {
+        switch (command.action) {
+            case cave::UiAction::Launch: {
+                const cave::GameItem game = ui.games()[command.game];
+                show_busy(std::string(ui.str(cave::Str::Loading)) + " " + game.title + "...");
+                RomItem rom;
+                rom.full_path = game.path;
+                rom.display_name = game.file;
+                rom.from_usb = game.usb;
+                cave::Str error = cave::Str::BadSet;
+                if (!launch_rom_item(rom, machine, save_mgr, error)) {
+                    ui.set_status(game.title + ": " + ui.str(error));
+                    break;
                 }
-            } else {
-                save_hold_frames = 0;
-            }
-            if (pad.quick_load) {
-                std::vector<cave::u8> st;
-                if (save_mgr.load_from_ram(static_cast<std::size_t>(settings.active_slot), st)) {
-                    machine->deserialize_state(st);
+                game_title = game.title;
+                game_id = stem_of(game.path);
+                state_unsaved = false;
+                ui.set_status("");
+                if (FILE* f = std::fopen("/data/caveorbis/logs/perf.log", "a")) {
+                    std::fprintf(f, "== " CAVEORBIS_VERSION " %s\n", game.file.c_str());
+                    std::fclose(f);
                 }
+                frames_since_launch = 0;
+                toast_frames = 0;
+                resume(pad.buttons);
+                break;
             }
-
-            // Apply Rapid-Fire in exact Hz if configured
-            cave::u16 p1 = static_cast<cave::u16>(~pad.p1_buttons);
-            if (settings.rapid_fire_hz > 0 && (pad.p1_buttons & (1u << 6))) {
-                const cave::u64 period = std::max<cave::u64>(2, 60 / settings.rapid_fire_hz);
-                if ((frame_num % period) < (period / 2)) p1 &= static_cast<cave::u16>(~(1u << 4));
+            case cave::UiAction::Resume: resume(pad.buttons); break;
+            case cave::UiAction::Reset:
+                machine->reset();
+                resume(pad.buttons);
+                break;
+            case cave::UiAction::ExitGame:
+                machine->flush_saves();
+                machine.reset();
+                save_mgr.reserve_for_board(0);
+                toast_frames = 0;
+                ui.show_list();
+                break;
+            case cave::UiAction::SaveState: {
+                show_busy(ui.str(cave::Str::Saving));
+                const bool ok = save_to_memory() && save_to_drive();
+                ui.set_status(ui.str(ok ? cave::Str::Saved : cave::Str::SaveFailed));
+                ui.set_has_state(has_state());
+                break;
             }
-
-            mcfg.slowdown = settings.slowdown;
-            mcfg.la4708_filter = settings.la4708_filter;
-
-            // Optional Run-Ahead (headless speculative frames)
-            if (settings.run_ahead_frames > 0) {
-                mcfg.headless = true;
-                machine->run_frame(p1, 0xFFFF, mcfg);
-                machine->serialize_state(runahead_state);
-                for (cave::u32 r = 1; r < settings.run_ahead_frames; ++r) {
-                    machine->run_frame(p1, 0xFFFF, mcfg);
-                }
-                mcfg.headless = false;
-                machine->run_frame(p1, 0xFFFF, mcfg);
-                machine->deserialize_state(runahead_state);
-            } else {
-                mcfg.headless = false;
-                frame_log("run_frame begin");
-                cave::ScopedTimer timer(telemetry.cpu_ms);
-                machine->run_frame(p1, 0xFFFF, mcfg);
-            }
-            frame_log("run_frame done");
-
-            // One video frame at 60 Hz is 800 samples; the audio output consumes them in blocks of 256
-            constexpr std::size_t kSamplesPerFrame = cave::Ps4Audio::kSampleRate / 60;
-            constexpr std::size_t kGrainValues = cave::Ps4Audio::kGrainSize * 2;
-            machine->generate_audio(audio_fifo.data() + audio_fill, kSamplesPerFrame);
-            audio_fill += kSamplesPerFrame * 2;
-            std::size_t audio_pos = 0;
-            for (; audio_fill - audio_pos >= kGrainValues; audio_pos += kGrainValues) {
-                AudioGrain g;
-                std::memcpy(g.samples, audio_fifo.data() + audio_pos, sizeof(g.samples));
-                audio_queue.push(g);
-            }
-            audio_fill -= audio_pos;
-            std::memmove(audio_fifo.data(), audio_fifo.data() + audio_pos, audio_fill * sizeof(cave::s16));
-            frame_log("audio done");
-
-            // Ps4VideoPiglet::present() is still an empty stub: always present through VideoOut
-            const cave::u16* fb = machine->framebuffer_rgb555();
-            video_direct.present(fb, machine->width(), machine->height(),
-                                 settings.orientation, settings.integer_scaling, settings.scanlines);
-            frame_log("present done");
-            if (frames_since_launch < 3) frames_since_launch++;
-        } else {
-            // In-App ROM Browser & USB Importer
-            if ((newly_pressed & (1u << 0)) && !roms.empty()) { // UP
-                selected_idx = (selected_idx == 0) ? (roms.size() - 1) : (selected_idx - 1);
-            }
-            if ((newly_pressed & (1u << 1)) && !roms.empty()) { // DOWN
-                selected_idx = (selected_idx + 1) % roms.size();
-            }
-            if (newly_pressed & (1u << 6)) { // SQUARE: Import all .zip from USB -> /data/caveorbis/roms
-                const int cnt = import_roms_from_usb();
-                roms = scan_all_roms();
-                if (selected_idx >= roms.size()) selected_idx = 0;
-                status_msg = (cnt > 0)
-                    ? ("IMPORTED " + std::to_string(cnt) + " ROMS TO PS4")
-                    : "NO .ZIP FOUND IN USB0/USB1";
-            }
-            if (tri_pressed) { // TRIANGLE: Rescan USB + Internal
-                roms = scan_all_roms();
-                if (selected_idx >= roms.size()) selected_idx = 0;
-                status_msg = roms.empty()
-                    ? "NO ROMS FOUND - PLUG USB + PRESS SQ"
-                    : ("SCANNED: " + std::to_string(roms.size()) + " ROMS");
-            }
-            if ((newly_pressed & (1u << 4)) && !roms.empty()) { // CROSS: Launch selected ROM
-                std::string err;
-                if (launch_rom_item(roms[selected_idx], machine, settings, save_mgr, err)) {
-                    osd_open = false;
-                    status_msg = "LOADED: " + roms[selected_idx].display_name;
-                    frames_since_launch = 0;
+            case cave::UiAction::LoadState:
+                show_busy(std::string(ui.str(cave::Str::Loading)) + "...");
+                if (load_state()) {
+                    toast(cave::Str::Loaded);
+                    resume(pad.buttons);
                 } else {
-                    status_msg = err.empty() ? "FAILED TO LOAD ZIP" : err;
+                    ui.set_status(ui.str(cave::Str::LoadFailed));
                 }
-            }
-            if ((newly_pressed & (1u << 5)) && machine) { // CIRCLE: Resume active game
-                osd_open = false;
-            }
-
-            std::fill(ui_fb.begin(), ui_fb.end(), 0x0842);
-            osd.draw_banner(ui_fb.data(), 320, 240, "CAVEORBIS PS4 - ROM MANAGER");
-            osd.draw_text(ui_fb.data(), 320, 240, 10, 24, "X:PLAY  SQ:IMPORT USB  TRI:RESCAN", 0x7FE0);
-            if (machine) {
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 34, "O:RESUME GAME  TOUCHPAD:MENU", 0x03E0);
-            } else {
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 34, "USB PATH: /ROMS OR USB ROOT .ZIP", 0x5AD6);
-            }
-            osd.draw_text(ui_fb.data(), 320, 240, 10, 48, status_msg.c_str(), 0x7FFF);
-
-            if (roms.empty()) {
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 74, "NO ROMS DETECTED YET.", 0x7C00);
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 88, "1. PUT .ZIP ROMS ON USB DRIVE", 0x7FFF);
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 100, "2. PLUG USB INTO PS4", 0x7FFF);
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 112, "3. PRESS SQUARE TO COPY TO PS4", 0x03E0);
-                osd.draw_text(ui_fb.data(), 320, 240, 10, 124, "   OR TRIANGLE TO PLAY FROM USB", 0x7FE0);
-            } else {
-                constexpr std::size_t kMaxRows = 12;
-                const std::size_t start = (selected_idx >= kMaxRows) ? (selected_idx - kMaxRows + 1) : 0;
-                for (std::size_t row = 0; row < kMaxRows && (start + row) < roms.size(); ++row) {
-                    const std::size_t idx = start + row;
-                    const cave::u32 y = 66 + static_cast<cave::u32>(row) * 12;
-                    if (idx == selected_idx) {
-                        for (cave::u32 hy = y - 2; hy < y + 9 && hy < 240; ++hy) {
-                            for (cave::u32 hx = 6; hx < 314; ++hx) {
-                                ui_fb[hy * 320 + hx] = 0x19E7u;
-                            }
-                        }
-                    }
-                    const std::string line = std::string(roms[idx].from_usb ? "USB " : "INT ") + roms[idx].display_name;
-                    osd.draw_text(ui_fb.data(), 320, 240, 10, y, line.c_str(),
-                                  (idx == selected_idx) ? 0x7FE0 : 0x7FFF);
+                break;
+            case cave::UiAction::ImportUsb: {
+                std::vector<RomItem> found;
+                scan_usb_zips(found);
+                int copied = 0;
+                for (std::size_t i = 0; i < found.size(); ++i) {
+                    show_busy(std::string(ui.str(cave::Str::Copying)) + " " + std::to_string(i + 1) + "/" +
+                              std::to_string(found.size()) + ": " + found[i].display_name);
+                    copied += copy_file_buffered(found[i].full_path, "/data/caveorbis/roms/" + found[i].display_name) ? 1 : 0;
                 }
+                ui.set_games(list_games());
+                ui.set_status(copied ? std::to_string(copied) + " " + ui.str(cave::Str::Copied) : std::string(ui.str(cave::Str::NothingToCopy)));
+                break;
             }
+            case cave::UiAction::Rescan:
+                ui.set_games(list_games());
+                ui.set_status(std::to_string(ui.games().size()) + " " + ui.str(cave::Str::Found));
+                break;
+            case cave::UiAction::CopyLogs:
+                show_busy(ui.str(cave::Str::CopyLogs));
+                ui.set_status(ui.str(cave::copy_logs_to_usb() > 0 ? cave::Str::LogsCopied : cave::Str::NoDrive));
+                break;
+            case cave::UiAction::SettingsChanged:
+                settings.save(kSettingsPath);
+                break;
+            case cave::UiAction::None: break;
+        }
+    };
 
-            if (settings.input_display) osd.draw_input_display(ui_fb.data(), 320, 240, pad.p1_buttons);
-            video_direct.present(ui_fb.data(), 320, 240, cave::Orientation::Yoko, true, false);
+    // Performance diagnostics: /data/caveorbis/logs/perf.log, one line every 300 emulated frames
+    using PerfClock = std::chrono::steady_clock;
+    auto perf_last = PerfClock::now();
+    double perf_sum_ms = 0, perf_worst_ms = 0, perf_cpu_sum = 0, perf_cpu_worst = 0;
+    cave::u32 perf_n = 0, perf_slow = 0, perf_under_prev = 0;
+    while (running.load(std::memory_order_relaxed)) {
+        const cave::PadState pad = input.poll(); // (as late as can be: straight before the frame it goes into)
+        const bool menu_pressed = cave::menu_held(pad.buttons) && !cave::menu_held(previous);
+        const bool unplugged = was_connected && !pad.connected;
+        const cave::u32 newly = pad.buttons & ~previous;
+        previous = pad.buttons;
+        was_connected = pad.connected;
+
+        if (!in_menu && (menu_pressed || unplugged)) pause();
+        if (in_menu) {
+            run_command(ui.update(pad), pad);
+            if (in_menu) show_menu();
+            continue;
         }
 
+        latched &= pad.buttons;
+        cave::u32 held = pad.buttons & ~latched;
+        if (settings.left_stick) held |= cave::stick_directions(pad.lx, pad.ly, settings.dead_zone);
+
+        // Quick save (held, so that it is not done by accident) and quick load
+        if (held & settings.bindings.of(cave::Action::SaveState)) {
+            if (++save_hold_frames == 24 && save_to_memory()) {
+                state_unsaved = true;
+                toast(cave::Str::QuickSaved);
+            }
+        } else {
+            save_hold_frames = 0;
+        }
+        if (newly & ~latched & settings.bindings.of(cave::Action::LoadState)) toast(load_state() ? cave::Str::Loaded : cave::Str::LoadFailed);
+
+        const cave::u16 p1 = cave::game_input(held, settings.bindings, settings.autofire_hz, frame_num);
+
+        // Behind (the sound is about to run out): the emulation goes on and this picture is left out, two in a row
+        // at the most. Late pictures are seen far less than broken sound is heard
+        const bool skip_picture = ++frames_run > 60 && skips_in_row < 2 && audio_queue.size() < 5;
+        skips_in_row = skip_picture ? skips_in_row + 1 : 0;
+        perf_skipped += skip_picture ? 1 : 0;
+
+        mcfg.slowdown = settings.timing;
+        mcfg.headless = skip_picture && machine->can_skip_drawing();
+        frame_log("run_frame begin");
+        {
+            cave::ScopedTimer timer(telemetry.cpu_ms);
+            machine->run_frame(p1, 0xFFFF, mcfg);
+        }
+        frame_log("run_frame done");
+
+        // One video frame at 60 Hz is 800 samples; the audio output consumes them in blocks of 256
+        // (a few samples more or less keep the queue near its middle: the picture's clock and the sound's are not one)
+        const int spare = static_cast<int>(audio_queue.size()) - static_cast<int>(kAudioCushion);
+        const std::size_t samples = static_cast<std::size_t>(static_cast<int>(cave::Ps4Audio::kSampleRate / 60) - std::clamp(spare, -4, 4));
+        constexpr std::size_t kGrainValues = cave::Ps4Audio::kGrainSize * 2;
+        machine->generate_audio(audio_fifo.data() + audio_fill, samples);
+        audio_fill += samples * 2;
+        std::size_t audio_pos = 0;
+        for (; audio_fill - audio_pos >= kGrainValues; audio_pos += kGrainValues) {
+            AudioGrain g;
+            std::memcpy(g.samples, audio_fifo.data() + audio_pos, sizeof(g.samples));
+            audio_queue.push(g);
+        }
+        audio_fill -= audio_pos;
+        std::memmove(audio_fifo.data(), audio_fifo.data() + audio_pos, audio_fill * sizeof(cave::s16));
+        frame_log("audio done");
+
+        // Ps4VideoPiglet::present() is still an empty stub: always present through VideoOut
+        if (!skip_picture) {
+            video_direct.present(machine->framebuffer_rgb555(), machine->width(), machine->height(), orientation(),
+                                 settings.fill_height, settings.scanlines, toast_frames ? &toast_canvas : nullptr);
+        }
+        if (toast_frames) --toast_frames;
+        frame_log("present done");
+        if (frames_since_launch < 3) frames_since_launch++;
         frame_num++;
+
+        const auto now = PerfClock::now();
+        const double dt = std::chrono::duration<double, std::milli>(now - perf_last).count();
+        perf_last = now;
+        if (dt > 250.0) { // came from the menu or a long stall: start a new window
+            perf_n = 0; perf_sum_ms = perf_worst_ms = perf_cpu_sum = perf_cpu_worst = 0; perf_slow = 0;
+            perf_under_prev = audio_underruns.load();
+            continue;
+        }
+        perf_sum_ms += dt; perf_worst_ms = std::max(perf_worst_ms, dt);
+        perf_cpu_sum += telemetry.cpu_ms; perf_cpu_worst = std::max(perf_cpu_worst, telemetry.cpu_ms);
+        if (dt > 18.5) perf_slow++;
+        if (++perf_n == 300) {
+            const cave::u32 under = audio_underruns.load();
+            if (FILE* f = std::fopen("/data/caveorbis/logs/perf.log", "a")) {
+                std::fprintf(f, "frame %llu [%s]: fps %.2f | frame avg %.2f ms worst %.2f ms | run_frame avg %.2f ms worst %.2f ms | "
+                                "frames over 18.5 ms: %u/300 | pictures skipped %u | audio underruns +%u (total %u of %u grains)\n",
+                             static_cast<unsigned long long>(frame_num), slowdown_name(settings.timing), 300.0 * 1000.0 / perf_sum_ms,
+                             perf_sum_ms / 300.0, perf_worst_ms, perf_cpu_sum / 300.0, perf_cpu_worst,
+                             perf_slow, perf_skipped, under - perf_under_prev, under, audio_grains.load());
+                std::fclose(f);
+            }
+            perf_n = 0; perf_sum_ms = perf_worst_ms = perf_cpu_sum = perf_cpu_worst = 0; perf_slow = 0;
+            perf_under_prev = under;
+            perf_skipped = 0;
+        }
     }
 
     running.store(false);

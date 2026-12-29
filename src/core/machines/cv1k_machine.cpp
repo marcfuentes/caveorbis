@@ -2,6 +2,7 @@
 // third_party/spelunkomp and THIRD_PARTY_NOTICES.md); this file only adapts it to MachineInterface: it finds the
 // set's files, feeds the inputs, runs a frame and hands back the picture and the audio.
 #include "machine_interface.hpp"
+#include "../video/cv1k_raster.hpp"
 
 // Third-party headers: not written to our warning policy
 #if defined(__clang__)
@@ -19,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -69,7 +71,7 @@ class Cv1kMachine final : public MachineInterface {
 public:
     static constexpr double kRefreshHz = 102400000.0 / (262.0 * 407.0 * 16.0); // 60.0184 Hz
 
-    Cv1kMachine() : fb_(kScreenW * kScreenH, 0), picture_(kScreenW * kScreenH, 0) { audio_.reserve(4096); }
+    Cv1kMachine() : fb_(kScreenW * kScreenH, 0) { audio_.reserve(4096); }
 
     ~Cv1kMachine() override { save_eeprom(); }
 
@@ -87,6 +89,7 @@ public:
         }
         if (!prog || !nand || !snd_lo || !snd_hi) return false;
 
+        raster_.reset(); // (it draws into the board's VRAM)
         board_ = std::make_unique<spelunk::Cv1000>();
         const std::size_t prog_size = chip_size(prog->data.size(), 0x200000, 0x400000);
         board_->boardD = prog_size == 0x400000;
@@ -111,11 +114,15 @@ public:
         load_eeprom();
 #endif
         apply_slowdown(SlowdownMode::AuthenticHardware, true);
+        raster_ = std::make_unique<Cv1kRaster>(board_->blitter.vram.data());
         return true;
     }
 
+    void flush_saves() override { save_eeprom(); }
+
     void reset() override {
         if (!board_) return;
+        raster_->sync();
         board_->Reset();
         audio_.clear();
     }
@@ -132,19 +139,27 @@ public:
         if (!(input_p2 & 0x100)) sys |= spelunk::kSysStart2;
         board_->system = sys;
 
-        // Speculative (run-ahead) frames and benchmarks: the draw lists still run and are timed, but no pixels are drawn
-        board_->blitter.rasterize = !cfg.headless;
+        // The draw lists are run and timed here, and their pixels drawn on the raster's thread. Speculative (run-ahead)
+        // frames and benchmarks draw none
+        board_->blitter.rasterize = false;
+        board_->blitter.native = cfg.headless ? nullptr : raster_->begin_frame();
         board_->RunFrame();
+        if (!cfg.headless) raster_->submit_frame();
 
         auto& out = board_->sound.out;
         audio_.assign(out.begin(), out.end()); // capacity is reserved: no allocation once warm
         out.clear();
 
         if (cfg.headless) return;
-        board_->Picture(picture_.data());
-        for (std::size_t i = 0; i < picture_.size(); ++i) {
-            const std::uint32_t p = picture_[i]; // 0xFFBBGGRR
-            fb_[i] = static_cast<u16>((((p & 0xFF) >> 3) << 10) | ((((p >> 8) & 0xFF) >> 3) << 5) | (((p >> 16) & 0xFF) >> 3));
+        // (the picture as Blitter::Picture finds it; VRAM's pixels are RGB555 already, under the transparency bit)
+        const u32 sx = board_->blitter.ShownX(), sy = board_->blitter.ShownY();
+        raster_->wait_for_window(sx, sy);
+        constexpr u32 kVramW = spelunk::Blitter::kVramWidth, kVramH = spelunk::Blitter::kVramHeight;
+        const u16* vram = board_->blitter.vram.data();
+        u16* fb = fb_.data();
+        for (u32 y = 0; y < kScreenH; ++y) {
+            const u16* row = vram + static_cast<std::size_t>((sy + y) & (kVramH - 1)) * kVramW;
+            for (u32 x = 0; x < kScreenW; ++x) *fb++ = row[(sx + x) & (kVramW - 1)] & 0x7FFF;
         }
     }
 
@@ -176,14 +191,16 @@ public:
     // A whole board state is large (main RAM + 64 MB of VRAM); its size varies with the NAND blocks written
     std::size_t state_size() const override {
         if (!board_) return 0;
-        std::vector<u8> tmp;
+        std::vector<u8> tmp; // (a whole state is made to know: some 80 MB, more while it grows. Not for a console to call)
         serialize_state(tmp);
         return tmp.size();
     }
 
     bool serialize_state(std::vector<u8>& out) const override {
         if (!board_) return false;
+        raster_->sync();
         out.clear();
+        out.reserve(96u << 20); // (grown by doubling it would hold twice as much for a moment)
         spelunk::Archive ar(out, true);
         board_->Serialize(ar);
         return true;
@@ -191,6 +208,7 @@ public:
 
     bool deserialize_state(const std::vector<u8>& in) override {
         if (!board_) return false;
+        raster_->sync();
         std::vector<u8>& data = const_cast<std::vector<u8>&>(in); // read only
         spelunk::Archive ar(data, false);
         board_->Serialize(ar);
@@ -207,7 +225,12 @@ private:
         spelunk::Sh3Timing::liteFast = false;
         if (on && (!board_->cpu.timing || board_->cpu.lite)) board_->cpu.timingPaths.Forget();
         board_->cpu.timing = on;
+        // Native mode (with no translations built, so it still interprets, by blocks) is what turns on spelunkomp's skipping
+        // of the games' wait loops: those are most of a busy frame, and skipping them gives the same cycles and state
+        // the turns would. Interrupts are taken at block ends: a few cycles of difference
+        board_->cpu.mode = spelunk::SH3::Mode::Native;
         board_->cpu.lite = on && lite;
+        board_->cpu.fastBlocks = std::getenv("CAVEORBIS_NO_FAST_BLOCKS") == nullptr; // (to compare with the interpreter)
     }
 
 #ifdef CAVEORBIS_PLATFORM_PS4
@@ -230,8 +253,8 @@ private:
     }
 
     std::unique_ptr<spelunk::Cv1000> board_;
+    std::unique_ptr<Cv1kRaster> raster_; // after board_: it stops before the VRAM it draws into goes
     std::vector<u16> fb_;
-    std::vector<std::uint32_t> picture_;
     std::vector<s16> audio_;
     s16 last_sample_ = 0;
     bool yoko_ = false;

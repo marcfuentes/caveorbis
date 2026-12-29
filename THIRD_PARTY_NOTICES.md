@@ -45,8 +45,15 @@ Copyright of the MAME contributors named in each file (Luca Elia, Paul Priest, D
 
 https://github.com/tmcleroy/spelunkomp (commit c08663bf), Copyright (C) 2026 Tommy McLeroy.
 
-**Incorporated (CV1000 board)** into `third_party/spelunkomp/`, unmodified, each file keeping its own
-`SPDX-License-Identifier: GPL-3.0-only` and copyright header:
+**Incorporated (CV1000 board)** into `third_party/spelunkomp/`, each file keeping its own
+`SPDX-License-Identifier: GPL-3.0-only` and copyright header. CaveOrbis changed four of them on 2026-12-25 (each change is
+marked in place with "CaveOrbis") and added two of its own beside them, under the same license; the rest are unmodified:
+
+- changed: `runtime/dispatch.cpp` and `machine/sh3.h` (blocks run from a decoded copy with the timing model off),
+  `machine/blitter.cpp` and `machine/blitter.h` (noted lists drawn later on another thread; eight pixels at a time)
+- added: `runtime/fast_blocks.cpp`, `machine/blit_vector.h`
+
+The files incorporated:
 
 - `machine/`: `cv1000`, `sh3`, `sh3_ops`, `blitter`, `nand`, `rtc9701`, `ymz770`, `amm_decoder`, `bus_timing`,
   `bus_timing_ref`, `bus_timing_shadow`, `inputs`
@@ -87,3 +94,35 @@ the file followed before; it was written afresh and none of MAME's model is left
     SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
     WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
     USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Spleen 8x16 font (BSD-2-Clause) — incorporated
+
+https://github.com/fcambus/spleen (version 2.3.0). Its printable ASCII and Latin-1 glyphs, converted to
+`src/ui/font8x16.hpp`, draw the menus.
+
+```
+Copyright (c) 2018-2026, Frederic Cambus
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```

@@ -61,8 +61,8 @@ bool Ps4VideoDirect::init() {
 #endif
 }
 
-void Ps4VideoDirect::present(const u16* fb_rgb555, u32 src_w, u32 src_h,
-                             Orientation orient, bool integer_scale, bool scanlines) {
+void Ps4VideoDirect::present(const u16* fb_rgb555, u32 src_w, u32 src_h, Orientation orient, bool fill, bool scanlines,
+                             const Canvas* overlay) {
     if (!fb_rgb555 || src_w == 0 || src_h == 0) return;
 
 #if defined(CAVEORBIS_PLATFORM_PS4)
@@ -83,61 +83,44 @@ void Ps4VideoDirect::present(const u16* fb_rgb555, u32 src_w, u32 src_h,
     u32* dst = buffers_[current_buf_];
     if (!dst) return;
 
-    const u32 out_w = (orient == Orientation::Yoko) ? src_w : src_h;
-    const u32 out_h = (orient == Orientation::Yoko) ? src_h : src_w;
-    u32 scale = std::min(kScreenW / out_w, kScreenH / out_h);
-    if (!integer_scale || scale == 0) scale = std::max(1u, scale);
-
-    const u32 dst_w = out_w * scale;
-    const u32 dst_h = out_h * scale;
-    const u32 off_x = (kScreenW - dst_w) / 2;
-    const u32 off_y = (kScreenH - dst_h) / 2;
-
-    // Pre-convert one scanline into a cached stack buffer (avoids uncached WC_GARLIC read-modify-write)
-    alignas(16) u32 line_cache[kScreenW];
-    alignas(16) u32 scan_cache[kScreenW];
-
-    for (u32 y = 0; y < out_h; ++y) {
-        // Build scaled scanline in L1 cache
-        for (u32 x = 0; x < out_w; ++x) {
-            u32 sx_src = x;
-            u32 sy_src = y;
-            if (orient == Orientation::TateCW) {
-                sx_src = y;
-                sy_src = src_h - 1 - x;
-            } else if (orient == Orientation::TateCCW) {
-                sx_src = src_w - 1 - y;
-                sy_src = x;
-            }
-            const u32 argb = rgb555_to_xrgb8888(fb_rgb555[sy_src * src_w + sx_src]);
-            const u32 dark = ((argb >> 1) & 0x007F7F7Fu) | 0xFF000000u;
-            u32* lp = line_cache + x * scale;
-            u32* sp = scan_cache + x * scale;
-            for (u32 sx = 0; sx < scale; ++sx) {
-                lp[sx] = argb;
-                sp[sx] = dark;
-            }
+    // Streaming (non-temporal) 128-bit stores into the write-combined framebuffer: it is never read back, and the
+    // caches are left alone
+    const auto copy_row = [dst](u32 y, u32 x0, const u32* src, u32 width) {
+        u32* row = dst + static_cast<std::size_t>(y) * kScreenW + x0;
+        u32 x = 0;
+        while (x < width && (reinterpret_cast<std::uintptr_t>(row + x) & 0xFu) != 0) { row[x] = src[x]; ++x; }
+        for (; x + 4 <= width; x += 4) {
+            _mm_stream_si128(reinterpret_cast<__m128i*>(row + x), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + x)));
         }
+        for (; x < width; ++x) row[x] = src[x];
+    };
 
-        // Stream sequential 128-bit non-temporal SSE4.2 stores (_mm_stream_si128) to WC_GARLIC framebuffer
-        // to avoid polluting Jaguar L1 (32 KB) and L2 (2 MB) caches.
-        for (u32 sy = 0; sy < scale; ++sy) {
-            const bool darken = scanlines && (sy == scale - 1) && (scale >= 2);
-            const u32* src_row = darken ? scan_cache : line_cache;
-            u32* dst_row = dst + (off_y + y * scale + sy) * kScreenW + off_x;
-            u32 x = 0;
-            while (x < dst_w && (reinterpret_cast<std::uintptr_t>(dst_row + x) & 0xFu) != 0) {
-                dst_row[x] = src_row[x];
-                ++x;
-            }
-            for (; x + 4 <= dst_w; x += 4) {
-                __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src_row + x));
-                _mm_stream_si128(reinterpret_cast<__m128i*>(dst_row + x), px);
-            }
-            for (; x < dst_w; ++x) {
-                dst_row[x] = src_row[x];
-            }
+    const bool turned = orient == Orientation::TateCW || orient == Orientation::TateCCW;
+    const Placement where = place(turned ? src_h : src_w, turned ? src_w : src_h, fill);
+    if (!(where == placed_[current_buf_])) {
+        std::memset(dst, 0, static_cast<std::size_t>(kScreenW) * kScreenH * 4); // (what was drawn before, around it)
+        placed_[current_buf_] = where;
+        overlaid_[current_buf_] = false;
+    }
+    if (overlaid_[current_buf_]) { // (the corner where a message was)
+        for (u32 y = kOverlayAt; y < kOverlayAt + overlay_height_; ++y) {
+            std::memset(dst + static_cast<std::size_t>(y) * kScreenW + kOverlayAt, 0, overlay_width_ * 4);
         }
+        overlaid_[current_buf_] = false;
+    }
+    compose(fb_rgb555, src_w, src_h, orient, fill, scanlines, copy_row);
+
+    if (overlay) {
+        const u32 w = static_cast<u32>(overlay->width()), h = static_cast<u32>(overlay->height());
+        u32 line[kScreenW];
+        overlay_width_ = std::min(w * 2, kScreenW - kOverlayAt);
+        overlay_height_ = std::min(h * 2, kScreenH - kOverlayAt);
+        for (u32 j = 0; j < overlay_height_; ++j) {
+            const u16* from = overlay->pixels() + static_cast<std::size_t>(j / 2) * w;
+            for (u32 i = 0; i < overlay_width_; ++i) line[i] = rgb555_to_xrgb8888(from[i / 2]);
+            copy_row(kOverlayAt + j, kOverlayAt, line, overlay_width_);
+        }
+        overlaid_[current_buf_] = true;
     }
     _mm_sfence();
 
@@ -145,8 +128,9 @@ void Ps4VideoDirect::present(const u16* fb_rgb555, u32 src_w, u32 src_h,
     current_buf_ = (current_buf_ + 1) % kNumBuffers;
 #else
     (void)orient;
-    (void)integer_scale;
+    (void)fill;
     (void)scanlines;
+    (void)overlay;
 #endif
 }
 

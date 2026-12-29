@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CaveOrbis VERSION 1.1.0 LANGUAGES C CXX)
+project(CaveOrbis VERSION 1.15 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ add_library(caveorbis_core STATIC
     src/core/cpu/m68k/m68k.cpp
     src/core/video/cave1_vdp/cave1_vdp.cpp
     src/core/video/pgm_vdp/pgm_vdp.cpp
+    src/core/video/cv1k_raster.cpp
     src/core/audio/ymz280b/ymz280b.cpp
     src/core/audio/okim6295/okim6295.cpp
     src/core/audio/ics2115/ics2115.cpp
@@ -50,7 +51,10 @@ add_library(caveorbis_core STATIC
     src/core/machines/pgm_machine.cpp
     src/core/machines/pgm_crypt.cpp
     src/core/machines/igs027a_sim.cpp
-    src/ui/osd.cpp
+    src/ui/controls.cpp
+    src/ui/settings.cpp
+    src/ui/canvas.cpp
+    src/ui/app_ui.cpp
     src/ui/rom_catalog.cpp
     src/ui/hitbox_overlay.cpp
     src/platform/ps4/ps4_jit.cpp
@@ -62,6 +66,7 @@ add_library(caveorbis_core STATIC
     third_party/spelunkomp/machine/ymz770.cpp
     third_party/spelunkomp/machine/amm_decoder.cpp
     third_party/spelunkomp/runtime/dispatch.cpp
+    third_party/spelunkomp/runtime/fast_blocks.cpp
     third_party/spelunkomp/runtime/no_blocks.cpp
     third_party/miniz/miniz_tinfl.c
     third_party/lz4/lz4.c
@@ -72,10 +77,15 @@ target_include_directories(caveorbis_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
+target_compile_definitions(caveorbis_core PUBLIC CAVEORBIS_VERSION="${PROJECT_VERSION}")
 target_compile_options(caveorbis_core PRIVATE
     ${CAVEORBIS_WARNINGS}
     ${CAVEORBIS_ARCH_FLAGS}
 )
+if(NOT BUILD_PS4)
+    find_package(Threads REQUIRED)
+    target_link_libraries(caveorbis_core PUBLIC Threads::Threads) # (the CV1000's drawing thread)
+endif()
 
 # Third-party code (spelunkomp's CV1000 board): built without our strict warnings
 file(GLOB SPELUNKOMP_SOURCES third_party/spelunkomp/machine/*.cpp third_party/spelunkomp/runtime/*.cpp)
@@ -98,6 +108,8 @@ if(BUILD_PS4)
         src/platform/ps4/ps4_audio.cpp
         src/platform/ps4/ps4_input.cpp
         src/platform/ps4/ps4_telemetry.cpp
+        src/platform/ps4/ps4_memory.cpp
+        src/platform/ps4/ps4_diag.cpp
     )
     target_link_libraries(CaveOrbis.elf PRIVATE caveorbis_core ps4_libjbc)
     target_compile_options(CaveOrbis.elf PRIVATE ${CAVEORBIS_WARNINGS} ${CAVEORBIS_ARCH_FLAGS})
@@ -107,6 +119,7 @@ if(BUILD_PS4)
         -lSceVideoOut
         -lSceAudioOut
         -lScePad
+        -lSceSystemService
         -lSceUserService
         -lSceSysmodule
         -lc
@@ -142,6 +155,9 @@ else()
             tests/test_audio_drc.cpp
             tests/test_savestate.cpp
             tests/test_rewind_hitbox.cpp
+            tests/test_sh3_fast_blocks.cpp
+            tests/test_cv1k_blit.cpp
+            tests/test_ui.cpp
         )
         target_link_libraries(caveorbis_tests PRIVATE caveorbis_core Threads::Threads)
         target_compile_options(caveorbis_tests PRIVATE ${CAVEORBIS_WARNINGS} ${CAVEORBIS_ARCH_FLAGS})

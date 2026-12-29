@@ -3,6 +3,7 @@
 // The operations, the blending and the timing follow MAME's cv1k_v.cpp (BSD-3-Clause, David Haywood, Luca Elia and
 // MetalliC; timing from buffi's "CV1000 Blitter Research"): see THIRD_PARTY_NOTICES.md.
 #include "blitter.h"
+#include "blit_vector.h" // (CaveOrbis)
 
 #include <algorithm>
 #include <array>
@@ -88,6 +89,11 @@ namespace {
             const uint16_t *src = a.vram + static_cast<size_t>((a.srcY + a.stepY * y) & 0x0FFF) * Blitter::kVramWidth + a.srcX +
                                   a.stepX * a.startX;
             const uint16_t *const end = dst + (a.dimX - a.startX);
+#ifdef SPELUNK_BLIT_VECTOR // (CaveOrbis, 2026-12-25: the same pixels, eight at a time; the rest of the row below)
+            if (Blitter::vectorised) {
+                blitvec::Row<MODE, TINT, TRANS>(dst, src, end, a.stepX, a.sAlpha, a.dAlpha, a.tint);
+            }
+#endif
             for (; dst < end; dst++, src += a.stepX) {
                 const uint16_t pen = *src;
                 if (TRANS && !(pen & 0x8000)) {
@@ -143,6 +149,8 @@ namespace {
         return rows;
     }
 } // namespace
+
+bool Blitter::vectorised = true;
 
 Blitter::Blitter()
     : vram(static_cast<size_t>(kVramWidth) * kVramHeight, 0) {
@@ -373,6 +381,41 @@ void Blitter::DrawOp(uint32_t &address) {
     }
     if (rasterize) {
         kBlits[mode * 4 + (tinted ? 2 : 0) + (trans ? 1 : 0)](a);
+    }
+}
+
+// (CaveOrbis, 2026-12-25: not in spelunkomp) What DrawOp and Upload would have drawn, from what they noted
+void Blitter::Replay(const NativeList &list, uint16_t *vram) {
+    for (const NativeList::Step &step : list.steps) {
+        if (step.upload) {
+            const NativeUpload &u = list.uploads[step.first];
+            for (int32_t y = 0; y < u.height; y++) {
+                std::memcpy(vram + static_cast<size_t>(u.y + y) * kVramWidth + u.x, &list.pixels[u.pixels + static_cast<size_t>(y) * u.width],
+                            static_cast<size_t>(u.width) * sizeof(uint16_t));
+            }
+            continue;
+        }
+        for (uint32_t i = 0; i < step.count; i++) {
+            const NativeDraw &n = list.draws[step.first + i];
+            const bool flipX = n.flags & NativeDraw::kFlipX, flipY = n.flags & NativeDraw::kFlipY;
+            BlitArgs a;
+            a.vram = vram;
+            a.dstX = n.x0;
+            a.dstY = n.y0;
+            a.srcX = flipX ? n.sx - n.x0 : n.sx + n.x0;
+            a.srcY = flipY ? n.sy - n.y0 : n.sy + n.y0;
+            a.startX = a.startY = 0;
+            a.dimX = n.x1 - n.x0 + 1;
+            a.dimY = n.y1 - n.y0 + 1;
+            a.stepX = flipX ? -1 : 1;
+            a.stepY = flipY ? -1 : 1;
+            a.sAlpha = static_cast<uint8_t>(n.colours & 0x1F);
+            a.dAlpha = static_cast<uint8_t>((n.colours >> 5) & 0x1F);
+            a.tint[0] = static_cast<uint8_t>((n.colours >> 10) & 0x3F);
+            a.tint[1] = static_cast<uint8_t>((n.colours >> 16) & 0x3F);
+            a.tint[2] = static_cast<uint8_t>((n.colours >> 22) & 0x3F);
+            kBlits[static_cast<size_t>(n.flags & 0x7F) * 4 + (n.flags & NativeDraw::kTinted ? 2 : 0) + (n.flags & NativeDraw::kTransparent ? 1 : 0)](a);
+        }
     }
 }
 

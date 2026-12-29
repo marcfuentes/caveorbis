@@ -14,16 +14,6 @@ struct JitRegion {
     JitMode mode = JitMode::Interpreter;
 };
 
-struct InputState {
-    u16 p1_buttons = 0; // Bitmask: Up, Down, Left, Right, Shot, Bomb, Laser, Coin, Start
-    u16 p2_buttons = 0;
-    bool osd_toggle = false;     // L3+R3 or Touchpad
-    bool quick_save_hold = false;
-    bool quick_load = false;
-    bool btn_triangle = false;
-    bool rewind_hold = false;    // L2
-};
-
 class PlatformJIT {
 public:
     static JitRegion allocate(std::size_t size);

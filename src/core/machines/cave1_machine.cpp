@@ -322,6 +322,8 @@ public:
         audio_.clear();
     }
 
+    bool can_skip_drawing() const override { return true; }
+    void flush_saves() override { if (!eeprom_path_.empty()) eeprom_.save_to_file(eeprom_path_); }
     const u16* framebuffer_rgb555() const override { return fb_.data(); }
     u32 width() const override { return Cave1Vdp::kWidth; }
     u32 height() const override { return Cave1Vdp::kHeight; }

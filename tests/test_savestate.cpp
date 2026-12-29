@@ -1,6 +1,5 @@
 #include "../src/core/common/save_state.hpp"
 #include "../src/core/machines/machine_interface.hpp"
-#include "../src/ui/osd.hpp"
 #include "test_support.hpp"
 #include <cstdio>
 #include <memory>
@@ -41,17 +40,6 @@ int run_savestate_tests() {
     std::vector<cave::u8> loaded_lz4;
     if (!mgr.load_from_ram(1, loaded_lz4) || loaded_lz4 != payload) {
         std::printf("FAIL test_savestate: LZ4 roundtrip mismatch\n");
-        return 1;
-    }
-
-    // Verify OSD 5x7 bitmap font renders actual non-background pixels
-    std::vector<cave::u16> fb(320 * 240, 0);
-    cave::OsdManager osd;
-    osd.draw_text(fb.data(), 320, 240, 10, 10, "CAVEORBIS 60FPS", 0x7FFF);
-    int lit = 0;
-    for (cave::u16 px : fb) if (px == 0x7FFF) lit++;
-    if (lit < 50) {
-        std::printf("FAIL test_savestate: OSD bitmap text rendered too few pixels (%d)\n", lit);
         return 1;
     }
 

@@ -1,6 +1,7 @@
 #pragma once
 #include "../../core/common/types.hpp"
 #include "../platform_interface.hpp"
+#include "../../ui/controls.hpp"
 #include <cstddef>
 
 namespace cave {
@@ -24,7 +25,7 @@ private:
 class Ps4Input {
 public:
     bool init();
-    InputState poll();
+    PadState poll();
 
 private:
     int pad_handle_ = -1;

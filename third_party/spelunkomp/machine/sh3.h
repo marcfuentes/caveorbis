@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -586,6 +587,7 @@ public:
     bool countInterpreted = false;
     void SaveInterpreted(const char *path);
     uint64 nativeBlocks = 0, interpretedBlocks = 0;
+    bool fastBlocks = true; // (CaveOrbis: RunFast; off, the interpreter runs them one instruction at a time)
     // The board's next event (the blitter's IRQ1): Bus::Event is called at the first instruction or block boundary at or
     // after it, and at the latest when Run returns. Not state: the board sets it again when a state is loaded
     uint64 eventAt = ~0ull;
@@ -733,6 +735,13 @@ private:
     void FollowBlock(uint32 pc, unsigned steps);
     Translation *Lookup(uint32 pc);
     void RunBlocks(uint64 stop);
+    // (CaveOrbis, 2026-12-25: not in spelunkomp) Blocks run from a decoded copy, the timing model off:
+    // runtime/fast_blocks.cpp
+    struct FastCache;
+    static void DeleteFastCache(FastCache *cache);
+    std::unique_ptr<FastCache, void (*)(FastCache *)> m_fast{nullptr, &SH3::DeleteFastCache};
+    uint32 FastDecode(FastCache &cache, uint32 pc);
+    bool RunFast();
 
     uint32 ReadSlow(uint32 a, unsigned size);
     void WriteSlow(uint32 a, uint32 v, unsigned size);
